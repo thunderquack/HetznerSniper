@@ -1,0 +1,12 @@
+services:
+  hetzner-sniper:
+    build: .
+    container_name: hetzner-sniper
+    restart: always
+    env_file:
+      - .env
+    volumes:
+      - sniper-state:/data
+
+volumes:
+  sniper-state:
