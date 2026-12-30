@@ -38,17 +38,20 @@ def get_json(url: str, headers: dict[str, str] | None = None) -> dict[str, Any]:
 
 def get_server_type_availability(token: str, server_type: str, location: str) -> bool:
     """Return current availability from the Server Types API."""
-    url = f"{API_BASE_URL}/server_types?{urlencode({'name': server_type, 'per_page': 100})}"
+    normalized_server_type = server_type.strip().casefold()
+    normalized_location = location.strip().casefold()
+    page_size = 50
+    url = f"{API_BASE_URL}/server_types?{urlencode({'name': normalized_server_type, 'per_page': page_size})}"
     headers = {"Authorization": f"Bearer {token}"}
 
     while url:
         payload = get_json(url, headers)
         for item in payload.get("server_types", []):
-            if str(item.get("name", "")).casefold() != server_type.casefold():
+            if str(item.get("name", "")).casefold() != normalized_server_type:
                 continue
             for entry in item.get("locations", []):
-                location_data = entry.get("location", {})
-                if str(location_data.get("name", "")).casefold() == location.casefold():
+                location_data = entry.get("location", entry)
+                if str(location_data.get("name", "")).casefold() == normalized_location:
                     return entry.get("available") is True
             raise RuntimeError(
                 f"Server type {server_type} has no availability entry for location {location}"
@@ -57,7 +60,7 @@ def get_server_type_availability(token: str, server_type: str, location: str) ->
         pagination = payload.get("meta", {}).get("pagination", {})
         next_page = pagination.get("next_page")
         if next_page:
-            url = f"{API_BASE_URL}/server_types?{urlencode({'page': next_page, 'per_page': 100})}"
+            url = f"{API_BASE_URL}/server_types?{urlencode({'page': next_page, 'per_page': page_size})}"
         else:
             url = ""
 
