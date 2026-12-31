@@ -223,6 +223,57 @@ def mark_purchase_complete(
     save_state(state)
 
 
+def purchase_error_text(error: Exception) -> str:
+    if isinstance(error, HTTPError):
+        response_body = error.read().decode("utf-8", errors="replace")
+        try:
+            details = json.loads(response_body).get("error", {})
+        except (json.JSONDecodeError, AttributeError):
+            details = {}
+        code = details.get("code") if isinstance(details, dict) else None
+        message = details.get("message") if isinstance(details, dict) else None
+        parts = [f"HTTP {error.code}"]
+        if code:
+            parts.append(str(code))
+        if message:
+            parts.append(str(message))
+        elif response_body:
+            parts.append(response_body[:500])
+        return ": ".join(parts)
+    return str(error)[:700] or error.__class__.__name__
+
+
+def record_purchase_failure(
+    state: dict[str, Any],
+    cycle: str,
+    server_name: str,
+    error: Exception,
+    telegram_token: str,
+    telegram_chat_id: str,
+) -> None:
+    error_text = purchase_error_text(error)
+    previous = state.get("purchase", {})
+    same_failure = (
+        previous.get("cycle") == cycle
+        and previous.get("status") == "failed"
+        and previous.get("error") == error_text
+    )
+    state["purchase"] = {
+        "cycle": cycle,
+        "status": "failed",
+        "error": error_text,
+        "telegram_pending": (
+            previous.get("telegram_pending", False) if same_failure else True
+        ),
+        "telegram_message": (
+            f"Не удалось создать сервер {server_name}. Ошибка Hetzner: {error_text}"
+        ),
+    }
+    save_state(state)
+    LOG.error("Server creation attempt failed: %s", error_text)
+    send_pending_purchase_message(state, telegram_token, telegram_chat_id)
+
+
 def maybe_create_server(
     state: dict[str, Any],
     token: str,
@@ -239,8 +290,16 @@ def maybe_create_server(
     if purchase.get("cycle") == cycle and purchase.get("status") == "complete":
         send_pending_purchase_message(state, telegram_token, telegram_chat_id)
         return
+    if purchase.get("cycle") == cycle and purchase.get("telegram_pending"):
+        send_pending_purchase_message(state, telegram_token, telegram_chat_id)
 
-    existing = find_server_by_name(token, server_name)
+    try:
+        existing = find_server_by_name(token, server_name)
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError, RuntimeError) as error:
+        record_purchase_failure(
+            state, cycle, server_name, error, telegram_token, telegram_chat_id
+        )
+        return
     if existing is not None:
         labels = existing.get("labels", {})
         is_ours = (
@@ -280,15 +339,21 @@ def maybe_create_server(
         )
         return
 
-    server = create_server(
-        token,
-        server_type,
-        location,
-        server_name,
-        image,
-        ssh_key_name,
-        cycle,
-    )
+    try:
+        server = create_server(
+            token,
+            server_type,
+            location,
+            server_name,
+            image,
+            ssh_key_name,
+            cycle,
+        )
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError, RuntimeError) as error:
+        record_purchase_failure(
+            state, cycle, server_name, error, telegram_token, telegram_chat_id
+        )
+        return
     mark_purchase_complete(state, cycle, server)
     LOG.info("Created server %s (ID: %s)", server_name, server.get("id"))
     send_pending_purchase_message(state, telegram_token, telegram_chat_id)
